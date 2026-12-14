@@ -1,0 +1,30 @@
+{
+  "name": "camlibre",
+  "version": "1.0.0",
+  "description": "Usa tu iPhone como webcam y micrófono en Windows, sin límites: hasta 4K 60 fps, desde Safari, por tu red local.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node obs.js && node server.js",
+    "server": "node server.js",
+    "nuevo-codigo": "node server.js --nuevo-codigo"
+  },
+  "keywords": [
+    "iphone",
+    "webcam",
+    "webrtc",
+    "obs",
+    "virtual-camera",
+    "windows"
+  ],
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  },
+  "type": "commonjs",
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "selfsigned": "^5.5.0",
+    "ws": "^8.23.2"
+  }
+}

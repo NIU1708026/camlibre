@@ -1,0 +1,14 @@
+# Dependencias
+node_modules/
+
+# Certificado, clave privada y código de emparejamiento: privados de cada PC
+cert/
+*.pem
+*.key
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+*.log

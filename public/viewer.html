@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>CamLibre · Receptor</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  body.cover video { object-fit: cover; }
+  body.mirror video { transform: scaleX(-1); }
+  #msg { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #888; font: 600 3vh -apple-system, "Segoe UI", sans-serif; text-align: center; }
+  body.live #msg { display: none; }
+  #stats { position: fixed; left: 10px; top: 10px; padding: 6px 10px; border-radius: 6px;
+    background: rgba(0,0,0,.65); color: #3ddc97; font: 13px/1.4 ui-monospace, Consolas, monospace;
+    white-space: pre; display: none; }
+  body.stats #stats { display: block; }
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<audio id="a" autoplay></audio>
+<div id="msg">Esperando al iPhone…</div>
+<div id="stats"></div>
+<script>
+// Parámetros de URL: ?fit=cover  ?mirror=1  ?stats=1  ?audio=1 (reproduce el micrófono del iPhone; lo usa OBS)   (tecla S = estadísticas, M = espejo)
+const q = new URLSearchParams(location.search);
+if (q.get('fit') === 'cover') document.body.classList.add('cover');
+if (q.get('mirror') === '1') document.body.classList.add('mirror');
+if (q.get('stats') === '1') document.body.classList.add('stats');
+addEventListener('keydown', (e) => {
+  if (e.key === 's' || e.key === 'S') document.body.classList.toggle('stats');
+  if (e.key === 'm' || e.key === 'M') document.body.classList.toggle('mirror');
+});
+
+const v = document.getElementById('v');
+const a = document.getElementById('a');
+const PLAY_AUDIO = q.get('audio') === '1';
+const msgEl = document.getElementById('msg');
+let ws, pc = null;
+
+function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+function setMsg(t) { msgEl.textContent = t; }
+
+function resetPc() {
+  if (pc) pc.close();
+  pc = null;
+  v.srcObject = null;
+  a.srcObject = null;
+  document.body.classList.remove('live');
+}
+
+async function onOffer(sdp) {
+  resetPc();
+  pc = new RTCPeerConnection({ iceServers: [] });
+  pc.ontrack = (e) => {
+    const s = e.streams[0] || new MediaStream([e.track]);
+    if (v.srcObject !== s) { v.srcObject = s; v.play().catch(() => {}); }
+    if (PLAY_AUDIO && e.track.kind === 'audio') { a.srcObject = s; a.play().catch(() => {}); }
+    // Mínimo retardo: no acumular búfer de reproducción.
+    try { e.receiver.playoutDelayHint = 0; } catch {}
+    try { e.receiver.jitterBufferTarget = 0; } catch {}
+  };
+  pc.onicecandidate = (e) => send({ type: 'candidate', candidate: e.candidate });
+  pc.onconnectionstatechange = () => {
+    const st = pc && pc.connectionState;
+    if (st === 'connected') document.body.classList.add('live');
+    if (st === 'failed' || st === 'disconnected') { document.body.classList.remove('live'); setMsg('Conexión perdida, reintentando…'); }
+  };
+  await pc.setRemoteDescription({ type: 'offer', sdp });
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  send({ type: 'answer', sdp: pc.localDescription.sdp });
+}
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = () => send({ type: 'hello', role: 'viewer' });
+  ws.onclose = () => { resetPc(); setMsg('Servidor CamLibre apagado, reintentando…'); setTimeout(connect, 1500); };
+  ws.onmessage = async (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'welcome') setMsg(m.phone ? 'Activa la cámara en el iPhone…' : 'Esperando al iPhone…');
+    else if (m.type === 'phone-joined') setMsg('Activa la cámara en el iPhone…');
+    else if (m.type === 'phone-left') { resetPc(); setMsg('El iPhone se ha desconectado'); }
+    else if (m.type === 'offer') await onOffer(m.sdp);
+    else if (m.type === 'candidate' && pc && m.candidate) { try { await pc.addIceCandidate(m.candidate); } catch {} }
+  };
+}
+connect();
+
+// Estadísticas (tecla S)
+let last = null;
+setInterval(async () => {
+  if (!pc || !document.body.classList.contains('stats')) return;
+  const r = await pc.getStats();
+  let inb, codec, aud;
+  r.forEach((s) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') inb = s;
+    if (s.type === 'inbound-rtp' && s.kind === 'audio') aud = s;
+  });
+  if (!inb) return;
+  if (inb.codecId) codec = r.get(inb.codecId);
+  let kbps = 0;
+  if (last) kbps = ((inb.bytesReceived - last.bytes) * 8) / (inb.timestamp - last.t);
+  last = { bytes: inb.bytesReceived, t: inb.timestamp };
+  document.getElementById('stats').textContent =
+    `${inb.frameWidth || '?'}×${inb.frameHeight || '?'}  ${Math.round(inb.framesPerSecond || 0)} fps\n` +
+    `${(kbps / 1000).toFixed(1)} Mbps  ${codec ? codec.mimeType.replace('video/', '') : ''}\n` +
+    `perdidos: ${inb.packetsLost || 0}  descartados: ${inb.framesDropped || 0}\n` +
+    `micrófono: ${aud && aud.audioLevel !== undefined && aud.bytesReceived > 0 ? 'sí, nivel ' + Math.round(Math.sqrt(aud.audioLevel) * 100) + '%' : 'apagado'}` +
+    (PLAY_AUDIO ? ' (reproduciendo)' : '');
+}, 1000);
+</script>
+</body>
+</html>
