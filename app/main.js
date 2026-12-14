@@ -1,0 +1,147 @@
+// CamLibre (app de escritorio): servidor + receptor oculto que alimenta la cámara virtual «CamLibre»
+// y el micrófono (VB-Cable), con icono en la bandeja del sistema. Sustituye a OBS.
+
+const { app, BrowserWindow, Tray, Menu, nativeImage, session, shell, dialog } = require('electron');
+const path = require('path');
+const http = require('http');
+
+const PORT = Number(process.env.HTTP_PORT || 8080);
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+let tray = null;
+let panel = null;
+let receiver = null;
+let quitting = false;
+let status = 'Arrancando…';
+
+// ---------- Icono (dibujado en código: una cámara blanca sobre verde) ----------
+function makeIcon(size) {
+  const buf = Buffer.alloc(size * size * 4);
+  const s = size / 16;
+  const set = (x, y, r, g, b, a = 255) => {
+    if (x < 0 || y < 0 || x >= size || y >= size) return;
+    const i = (y * size + x) * 4;
+    buf[i] = b; buf[i + 1] = g; buf[i + 2] = r; buf[i + 3] = a;
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / s, v = y / s;
+      // fondo redondeado verde
+      const dx = Math.max(0, Math.abs(u - 8) - 6), dy = Math.max(0, Math.abs(v - 8) - 6);
+      if (dx * dx + dy * dy > 4) continue;
+      set(x, y, 0x2b, 0xb6, 0x73);
+      // cuerpo de la cámara
+      if (u >= 3 && u <= 10.5 && v >= 5 && v <= 11) set(x, y, 255, 255, 255);
+      // visor (triángulo)
+      if (u > 10.5 && u <= 13.5 && Math.abs(v - 8) <= (u - 10.5) * 0.9 + 0.6) set(x, y, 255, 255, 255);
+      // objetivo
+      if ((u - 6.75) ** 2 + (v - 8) ** 2 <= 2.2) set(x, y, 0x2b, 0xb6, 0x73);
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size, scaleFactor: size / 16 });
+}
+
+// ---------- Servidor ----------
+function startServer() {
+  process.env.CAMLIBRE_APP = '1';
+  require(path.join(__dirname, '..', 'server.js'));
+}
+
+function waitForServer(timeoutMs = 15000) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    const tryOnce = () => {
+      const req = http.get(`${ORIGIN}/info.json`, (res) => { res.resume(); resolve(); });
+      req.on('error', () => {
+        if (Date.now() - t0 > timeoutMs) reject(new Error('El servidor de CamLibre no arrancó'));
+        else setTimeout(tryOnce, 300);
+      });
+    };
+    tryOnce();
+  });
+}
+
+// ---------- Ventanas ----------
+function lockDown(win) {
+  // Solo se puede navegar dentro de CamLibre; los enlaces externos se abren en el navegador.
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN)) { e.preventDefault(); shell.openExternal(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+}
+
+function showPanel() {
+  if (panel && !panel.isDestroyed()) { panel.show(); panel.focus(); return; }
+  panel = new BrowserWindow({
+    width: 1200, height: 900, title: 'CamLibre', icon: makeIcon(32), autoHideMenuBar: true,
+    backgroundColor: '#141414',
+    webPreferences: { contextIsolation: true, sandbox: true },
+  });
+  lockDown(panel);
+  panel.loadURL(`${ORIGIN}/`);
+  panel.on('close', (e) => { if (!quitting) { e.preventDefault(); panel.hide(); } });
+}
+
+function startReceiver() {
+  // Ventana oculta: los fotogramas se leen de la pista de vídeo (MediaStreamTrackProcessor),
+  // que no depende de que la ventana se pinte.
+  receiver = new BrowserWindow({
+    show: false, width: 640, height: 360,
+    webPreferences: {
+      preload: path.join(__dirname, 'receiver-preload.js'),
+      contextIsolation: false, // el preload comparte "window" con la página para pasar fotogramas sin copias
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false, // seguir a pleno ritmo aunque la ventana esté oculta
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+  lockDown(receiver);
+  receiver.loadURL(`${ORIGIN}/viewer?app=1`);
+  receiver.webContents.on('render-process-gone', () => { if (!quitting) setTimeout(startReceiver, 1000); });
+  receiver.webContents.on('console-message', (e) => {
+    const m = /^\[CamLibre\] (.*)$/.exec(String(e.message || ''));
+    if (m && m[1] !== status) { status = m[1]; console.log('[estado] ' + status); updateTray(); }
+  });
+}
+
+// ---------- Bandeja ----------
+function updateTray() {
+  if (!tray) return;
+  tray.setToolTip(`CamLibre — ${status}`);
+  const login = app.getLoginItemSettings().openAtLogin;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `CamLibre — ${status}`, enabled: false },
+    { type: 'separator' },
+    { label: 'Abrir panel', click: showPanel },
+    { label: 'Iniciar con Windows', type: 'checkbox', checked: login,
+      click: (item) => { app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--oculto'] }); updateTray(); } },
+    { type: 'separator' },
+    { label: 'Salir', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+app.whenReady().then(async () => {
+  // Permisos: solo nuestras páginas, y solo cámara/micrófono/altavoces.
+  const ours = (url) => typeof url === 'string' && url.startsWith(ORIGIN);
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(ours(wc.getURL()) && ['media', 'speaker-selection'].includes(perm)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => ours(origin + '/') && ['media', 'speaker-selection'].includes(perm));
+
+  tray = new Tray(makeIcon(16));
+  tray.on('click', showPanel);
+  updateTray();
+
+  try {
+    startServer();
+    await waitForServer();
+  } catch (e) {
+    dialog.showErrorBox('CamLibre', `${e.message}\n\n¿Hay otro CamLibre abierto? Ciérralo y vuelve a intentarlo.`);
+    quitting = true; app.quit(); return;
+  }
+  startReceiver();
+  if (!process.argv.includes('--oculto')) showPanel();
+});
+
+app.on('second-instance', showPanel);
+app.on('window-all-closed', () => { /* seguir en la bandeja */ });
+app.on('before-quit', () => { quitting = true; });

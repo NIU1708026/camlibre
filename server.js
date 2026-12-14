@@ -149,6 +149,7 @@ const viewers = new Map(); // id -> ws
 const controls = new Set();
 let phoneState = { type: 'state', connected: false };
 let nextId = 1;
+const badLog = new Map(); // ip -> último aviso (para no llenar la consola)
 
 function send(ws, msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -176,7 +177,11 @@ function makeOnConnection(isLocal) {
         if (ws.role) return; // un solo saludo por conexión
         if (msg.role === 'phone') {
           if (!tokenOk(msg.key)) {
-            console.log(`⛔ Intento de conexión con código incorrecto desde ${who}`);
+            const now = Date.now();
+            if (!badLog.has(who) || now - badLog.get(who) > 60000) {
+              badLog.set(who, now);
+              console.log(`⛔ Intento de conexión con código incorrecto desde ${who} (¿una pestaña antigua de Safari?)`);
+            }
             send(ws, { type: 'auth-error', reason: 'codigo' });
             return ws.close();
           }

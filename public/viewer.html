@@ -36,6 +36,8 @@ addEventListener('keydown', (e) => {
 const v = document.getElementById('v');
 const a = document.getElementById('a');
 const PLAY_AUDIO = q.get('audio') === '1';
+// Dentro de la app de escritorio (app/main.js) el preload define window.camlibre.
+const APP = q.get('app') === '1' && !!window.camlibre;
 const msgEl = document.getElementById('msg');
 let ws, pc = null;
 
@@ -57,6 +59,8 @@ async function onOffer(sdp) {
     const s = e.streams[0] || new MediaStream([e.track]);
     if (v.srcObject !== s) { v.srcObject = s; v.play().catch(() => {}); }
     if (PLAY_AUDIO && e.track.kind === 'audio') { a.srcObject = s; a.play().catch(() => {}); }
+    if (APP && e.track.kind === 'audio') routeAudioToCable(s);
+    if (APP && e.track.kind === 'video' && window.camlibrePump) window.camlibrePump(e.track);
     // Mínimo retardo: no acumular búfer de reproducción.
     try { e.receiver.playoutDelayHint = 0; } catch {}
     try { e.receiver.jitterBufferTarget = 0; } catch {}
@@ -87,6 +91,124 @@ function connect() {
   };
 }
 connect();
+
+// ---------- Modo app: alimenta la cámara virtual «CamLibre» y el micrófono (VB-Cable) ----------
+let audioStatus = 'micrófono: apagado';
+async function routeAudioToCable(s) {
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const cable = devs.find((d) => d.kind === 'audiooutput' && /CABLE Input/i.test(d.label));
+    if (!cable) { audioStatus = 'micrófono: falta VB-Cable'; return; }
+    await a.setSinkId(cable.deviceId);
+    a.srcObject = s;
+    await a.play();
+    audioStatus = 'micrófono → CABLE Output';
+  } catch (e) { audioStatus = 'micrófono: ' + e.message; }
+}
+
+if (APP) {
+  const OUT_W = 1920, OUT_H = 1080; // la cámara virtual siempre es 1080p; el vídeo se adapta sin deformarse
+  const canvas = new OffscreenCanvas(OUT_W, OUT_H);
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const buf = new Uint8Array(OUT_W * OUT_H * 4);
+  let mode = 'copyTo'; // 'copyTo' (rápido) o 'imageData' (alternativa)
+  let busy = false, sent = 0, lastLog = performance.now(), msRead = 0, msTotal = 0;
+  let src = null;        // fotograma de vídeo actual (VideoFrame) o null
+  let srcW = 0, srcH = 0, pumping = 0, lastFrameAt = 0;
+  window.camlibre.start(OUT_W, OUT_H);
+
+  const isLive = () => pumping > 0 && performance.now() - lastFrameAt < 2000;
+
+  function draw(frame) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, OUT_W, OUT_H);
+    if (frame) {
+      const vw = frame.displayWidth || frame.videoWidth, vh = frame.displayHeight || frame.videoHeight;
+      const k = q.get('fit') === 'cover' ? Math.max(OUT_W / vw, OUT_H / vh) : Math.min(OUT_W / vw, OUT_H / vh);
+      const w = vw * k, h = vh * k;
+      ctx.drawImage(frame, (OUT_W - w) / 2, (OUT_H - h) / 2, w, h);
+    } else {
+      ctx.fillStyle = '#2bb673';
+      ctx.font = 'bold 96px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('CamLibre', OUT_W / 2, OUT_H / 2 - 20);
+      ctx.fillStyle = '#aaa';
+      ctx.font = '48px Segoe UI, sans-serif';
+      ctx.fillText('Esperando al iPhone…', OUT_W / 2, OUT_H / 2 + 70);
+    }
+  }
+
+  async function readPixels() {
+    if (mode === 'copyTo') {
+      try {
+        const f = new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000) });
+        try { await f.copyTo(buf, { format: 'BGRX', layout: [{ offset: 0, stride: OUT_W * 4 }] }); }
+        finally { f.close(); }
+        return;
+      } catch (e) {
+        mode = 'imageData';
+        console.log('[CamLibre] (lectura alternativa de fotogramas: ' + e.message + ')');
+      }
+    }
+    const d = ctx.getImageData(0, 0, OUT_W, OUT_H).data; // RGBA -> BGRA
+    for (let i = 0; i < d.length; i += 4) { buf[i] = d[i + 2]; buf[i + 1] = d[i + 1]; buf[i + 2] = d[i]; buf[i + 3] = 255; }
+  }
+
+  async function pushFrame(frame) {
+    if (busy) return false;
+    busy = true;
+    const t0 = performance.now();
+    try {
+      draw(frame);
+      const t1 = performance.now();
+      await readPixels();
+      msRead += performance.now() - t1;
+      window.camlibre.send(buf);
+      sent++;
+      msTotal += performance.now() - t0;
+      return true;
+    } catch (e) {
+      console.log('[CamLibre] Error enviando fotograma: ' + e.message);
+      return false;
+    } finally { busy = false; }
+  }
+
+  // Lee los fotogramas DIRECTAMENTE de la pista de vídeo (no depende de que la ventana se pinte).
+  window.camlibrePump = async (track) => {
+    if (typeof MediaStreamTrackProcessor === 'undefined') { console.log('[CamLibre] Sin MediaStreamTrackProcessor'); return; }
+    const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    pumping++;
+    try {
+      for (;;) {
+        const { value: frame, done } = await reader.read();
+        if (done) break;
+        lastFrameAt = performance.now();
+        srcW = frame.displayWidth; srcH = frame.displayHeight;
+        if (!busy) await pushFrame(frame); // si vamos atrasados, se descarta (menos latencia)
+        frame.close();
+      }
+    } catch (e) {
+      console.log('[CamLibre] Pista de vídeo terminada: ' + e.message);
+    } finally { pumping--; }
+  };
+
+  // Imagen de espera mientras no hay iPhone (para que las apps no se queden congeladas).
+  setInterval(() => { if (!isLive()) pushFrame(null); }, 250);
+
+  // Estado para el icono de la bandeja
+  setInterval(() => {
+    const now = performance.now();
+    const secs = (now - lastLog) / 1000;
+    const fps = Math.round(sent / secs);
+    const avgRead = sent ? (msRead / sent).toFixed(1) : '-';
+    const avgTotal = sent ? (msTotal / sent).toFixed(1) : '-';
+    sent = 0; msRead = 0; msTotal = 0; lastLog = now;
+    const used = window.camlibre.inUse() ? ' · en uso' : '';
+    console.log('[CamLibre] ' + (isLive()
+      ? `En directo ${srcW}×${srcH} → 1080p, ${fps} fps (${avgTotal} ms/fotograma, lectura ${avgRead} ms, ${mode})${used} · ${audioStatus}`
+      : `Esperando al iPhone${used}`));
+  }, 2000);
+}
 
 // Estadísticas (tecla S)
 let last = null;

@@ -6,6 +6,19 @@ cert/
 *.pem
 *.key
 
+# Compilación de la cámara virtual (se genera con native\build.ps1)
+native/bin/
+native/softcam/src/**/x64/
+native/softcam/src/**/Win32/
+native/softcam/src/**/dist/
+*.obj
+*.pdb
+*.ilk
+*.iobj
+*.ipdb
+*.tlog
+*.lastbuildstate
+
 # Sistema / editor
 .DS_Store
 Thumbs.db

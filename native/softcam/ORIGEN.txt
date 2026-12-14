@@ -1,0 +1,1 @@
+﻿Origen: https://github.com/tshino/softcam (commit a4831804b33d9e8575c075d83e1584ca133c77f6), licencia MIT.

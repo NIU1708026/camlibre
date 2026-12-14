@@ -2,11 +2,13 @@
   "name": "camlibre",
   "version": "1.0.0",
   "description": "Usa tu iPhone como webcam y micrófono en Windows, sin límites: hasta 4K 60 fps, desde Safari, por tu red local.",
-  "main": "server.js",
+  "main": "app/main.js",
   "scripts": {
-    "start": "node obs.js && node server.js",
+    "app": "electron .",
+    "start": "electron .",
     "server": "node server.js",
-    "nuevo-codigo": "node server.js --nuevo-codigo"
+    "nuevo-codigo": "node server.js --nuevo-codigo",
+    "build:camara": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build.ps1"
   },
   "keywords": [
     "iphone",
@@ -23,8 +25,12 @@
   },
   "type": "commonjs",
   "dependencies": {
+    "koffi": "^3.5.0",
     "qrcode": "^1.5.4",
     "selfsigned": "^5.5.0",
     "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
   }
 }

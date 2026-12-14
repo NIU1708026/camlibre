@@ -157,7 +157,6 @@ function checkCameraName() {
 }
 
 function main() {
-  checkCameraName();
   const exe = findObs();
   if (!exe) {
     console.log('No encuentro OBS Studio. Instálalo desde https://obsproject.com para tener la cámara virtual.');
