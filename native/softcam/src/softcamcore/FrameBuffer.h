@@ -37,6 +37,7 @@ class FrameBuffer
 
     void            deactivate();
     void            write(const void* image_bits);
+    void            transferToDIB(void* image_bits, std::size_t dest_size, uint64_t* out_frame_counter);
     void            transferToDIB(void* image_bits, uint64_t* out_frame_counter);
     bool            waitForNewFrame(uint64_t frame_counter, float time_out = 0.5f);
 
@@ -48,16 +49,25 @@ class FrameBuffer
 
  private:
     struct Header;
+    struct ReceiverState;
 
     mutable NamedMutex      m_mutex;
     SharedMemory            m_shmem;
+    SharedMemory            m_recv_shmem;
+    int                     m_width = 0;
+    int                     m_height = 0;
+    float                   m_framerate = 0.0f;
+    uint32_t                m_image_offset = 0;
+    std::size_t             m_image_size = 0;
     Watchdog                m_sender_watchdog;
     Watchdog                m_receiver_watchdog;
 
     explicit FrameBuffer(const char* mutex_name) : m_mutex(mutex_name) {}
 
-    Header*         header();
-    const Header*   header() const;
+    Header*                 mutableHeader();
+    const Header*           constHeader() const;
+    ReceiverState*          mutableReceiverState();
+    const ReceiverState*    constReceiverState() const;
 
     static bool     checkDimensions(
                         int width,

@@ -408,15 +408,27 @@ HRESULT SoftcamStream::FillBuffer(IMediaSample *pms)
 {
     CheckPointer(pms,E_POINTER);
 
-    BYTE *pData;
-    pms->GetPointer(&pData);
+    BYTE *pData = nullptr;
+    HRESULT hr = pms->GetPointer(&pData);
+    if (FAILED(hr) || pData == nullptr)
+    {
+        return E_FAIL;
+    }
     long lDataLen = pms->GetSize();
-    ZeroMemory(pData, (std::size_t)lDataLen);
+    if (lDataLen <= 0)
+    {
+        return E_FAIL;
+    }
+    const std::size_t bufSize = static_cast<std::size_t>(lDataLen);
+    ZeroMemory(pData, bufSize);
+
+    const std::size_t dibSize = (m_width > 0 && m_height > 0) ? calcDIBSize(m_width, m_height) : 0;
+    const std::size_t copySize = (std::min)(dibSize, bufSize);
     {
         if (auto fb = getParent()->getFrameBuffer())
         {
             bool active = fb->waitForNewFrame(m_frame_counter);
-            fb->transferToDIB(pData, &m_frame_counter);
+            fb->transferToDIB(pData, bufSize, &m_frame_counter);
 
             if (!active)
             {
@@ -425,29 +437,32 @@ HRESULT SoftcamStream::FillBuffer(IMediaSample *pms)
                 getParent()->releaseFrameBuffer();
 
                 // Save the last image for a placeholder.
-                const std::size_t size = calcDIBSize(m_width, m_height);
-                if (!m_screenshot)
+                if (copySize > 0)
                 {
-                    m_screenshot.reset(new uint8_t[size]);
-                }
-                {
+                    if (!m_screenshot)
+                    {
+                        m_screenshot.reset(new uint8_t[dibSize]());
+                    }
                     // Darken the image to indicate that the source is inactive.
-                    for (std::size_t i = 0; i < size; i++)
+                    for (std::size_t i = 0; i < copySize; i++)
                     {
                         pData[i] /= 4;
                     }
+                    std::memcpy(m_screenshot.get(), pData, copySize);
                 }
-                std::memcpy(m_screenshot.get(), pData, size);
             }
         }
         else
         {
-            // Waiting for a new stream.
+            // Waiting for a new stream. If there was never an active sender,
+            // m_screenshot is null and pData remains a black frame (zeroed above).
             m_frame_counter = 0;
             Timer::sleep(0.100f);
 
-            const std::size_t size = calcDIBSize(m_width, m_height);
-            std::memcpy(pData, m_screenshot.get(), size);
+            if (m_screenshot && copySize > 0)
+            {
+                std::memcpy(pData, m_screenshot.get(), copySize);
+            }
         }
 
         CAutoLock lock(&m_critsec);

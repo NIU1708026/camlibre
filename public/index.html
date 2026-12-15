@@ -13,6 +13,13 @@
   @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
   .qr { background: #fff; padding: 14px; border-radius: 14px; width: 260px; }
   .qr img { display: block; width: 260px; height: 260px; }
+  .qr { position: relative; }
+  .qr.oculto img { visibility: hidden; }
+  .qr button.ver { position: absolute; inset: 0; margin: auto; width: 190px; height: 56px; font-size: 15px; }
+  .qr:not(.oculto) button.ver { display: none; }
+  #req { border: 1px solid #e9a23b; background: #2a2112; margin: 18px 0; }
+  #req[hidden] { display: none; }
+  #req .btns { margin-top: 10px; }
   code { background: color-mix(in srgb, CanvasText 8%, transparent); padding: 2px 6px; border-radius: 5px; font-size: 14px; word-break: break-all; }
   ol { padding-left: 20px; } li { margin-bottom: 12px; }
   select { font: inherit; padding: 4px; }
@@ -47,10 +54,12 @@
   <p class="sub">Tu iPhone como webcam: hasta 4K y 60 fps, sin marcas de agua ni suscripciones.</p>
   <div class="grid">
     <div>
-      <div class="qr"><img id="qr" alt="Código QR"></div>
+      <div class="qr oculto" id="qrBox"><img id="qr" alt="Código QR">
+        <button class="ver" id="showQr" type="button">Mostrar código QR</button></div>
       <p class="note">Escanéalo con la cámara del iPhone.<br>Red: <select id="ip"></select></p>
       <p class="note">🔒 El QR lleva un código secreto: solo quien lo escanee puede emitir.
-        No lo compartas. <button id="rotate" type="button">Generar código nuevo</button></p>
+        No lo enseñes en directos ni al compartir pantalla: se oculta solo al cabo de un minuto.
+        <button id="rotate" type="button">Generar código nuevo</button></p>
     </div>
     <ol>
       <li>iPhone y PC en la <b>misma Wi‑Fi</b>. Escanea el QR o abre en Safari:<br><code id="phoneUrl"></code></li>
@@ -58,16 +67,24 @@
         <b>Mostrar detalles → Ver certificado</b> y comprueba que la huella <b>SHA-256</b> empieza igual que esta:
         <br><code id="fp"></code><br>Si coincide, pulsa <b>visitar este sitio web</b>. Solo la primera vez.</li>
       <li>Pulsa <b>Activar cámara</b> en el iPhone. El resto lo puedes ajustar desde aquí abajo.</li>
-      <li>En Zoom / Meet / Teams / Discord elige la cámara <b>«CamLibre»</b> (OBS ya está en marcha en la bandeja).</li>
+      <li>En Zoom / Meet / Teams / Discord elige la cámara <b>«CamLibre»</b>.</li>
     </ol>
+  </div>
+
+  <div class="card" id="req" hidden>
+    <b>Otro dispositivo quiere usar la cámara</b>
+    <div id="reqText"></div>
+    <div class="btns"><button id="reqOk" type="button">Permitir</button><button id="reqNo" type="button">Rechazar</button></div>
   </div>
 
   <h2>Cámara del iPhone</h2>
   <div class="live">
     <div>
-      <iframe class="preview" src="/viewer?stats=1" title="Vista previa"></iframe>
-      <p class="note">Vista previa en directo (tecla S: estadísticas · M: espejo). URL para OBS: <code id="viewerUrl"></code>
+      <div id="previewBox"><video class="preview" id="pv" muted playsinline autoplay></video></div>
+      <p class="note" id="obsNote" hidden>Vista previa en directo (tecla S: estadísticas · M: espejo).
+        URL para la fuente Navegador de OBS (lleva una clave privada, no la compartas): <code id="viewerUrl"></code>
         · opciones <code>?mirror=1</code> <code>?fit=cover</code> <code>?stats=1</code></p>
+      <p class="note" id="appNote" hidden>Vista previa de la cámara «CamLibre», tal como la reciben tus apps.</p>
     </div>
     <div class="card" id="ctl">
       <div id="status"><i></i><span id="statusText">Conectando…</span></div>
@@ -98,132 +115,6 @@
     </div>
   </div>
 </main>
-<script>
-const sel = document.getElementById('ip');
-let lastKey = '';
-const show = () => {
-  document.getElementById('phoneUrl').textContent = sel.value;
-  document.getElementById('qr').src = '/qr.svg?t=' + encodeURIComponent(sel.value);
-};
-sel.onchange = () => { sel.dataset.manual = '1'; show(); };
-async function refresh() {
-  const info = await fetch('/info.json').then((r) => r.json());
-  document.getElementById('viewerUrl').textContent = info.viewerUrl;
-  document.getElementById('fp').textContent = info.fingerprint.split(':').slice(0, 8).join(' ') + ' …';
-  const key = info.phoneUrls.join();
-  if (key === lastKey) return;
-  const hadUsb = lastKey.includes('172.20.10.');
-  lastKey = key;
-  const prev = sel.value;
-  sel.innerHTML = '';
-  info.phoneUrls.forEach((u, i) => {
-    const it = info.interfaces[i];
-    const o = document.createElement('option');
-    o.value = u; o.textContent = `${it.address} (${it.usb ? 'USB · cable' : it.name})`;
-    sel.appendChild(o);
-  });
-  const usb = info.interfaces.find((x) => x.usb);
-  // Si aparece el cable USB, se selecciona solo.
-  if (usb && !hadUsb) sel.selectedIndex = info.interfaces.indexOf(usb);
-  else if (sel.dataset.manual && info.phoneUrls.includes(prev)) sel.value = prev;
-  show();
-}
-refresh(); setInterval(refresh, 3000);
-
-document.getElementById('rotate').onclick = async () => {
-  if (!confirm('El iPhone emparejado dejará de funcionar hasta que vuelva a escanear el QR. ¿Continuar?')) return;
-  await fetch('/api/nuevo-codigo', { method: 'POST' });
-  lastKey = ''; refresh();
-};
-
-// ---------- Control remoto del iPhone ----------
-const R = (id) => document.getElementById('r-' + id);
-const SELECTS = ['cam', 'res', 'orient', 'fps', 'br', 'mic'];
-let cws, state = { connected: false };
-
-function sendControl(set) {
-  if (cws && cws.readyState === 1) cws.send(JSON.stringify({ type: 'control', set }));
-}
-
-function render() {
-  const st = document.getElementById('status'), txt = document.getElementById('statusText');
-  const ready = state.connected && state.active;
-  if (!state.connected) { st.className = ''; txt.textContent = 'iPhone no conectado — escanea el QR'; }
-  else if (!state.active) { st.className = 'wait'; txt.textContent = 'Pulsa «Activar cámara» en el iPhone'; }
-  else { st.className = 'on'; txt.textContent = 'iPhone en directo' + (state.receivers ? ` · ${state.receivers} receptor${state.receivers > 1 ? 'es' : ''}` : ''); }
-  document.getElementById('actualR').textContent = state.actual
-    ? `Captando ${state.actual.w}×${state.actual.h} a ${state.actual.fps} fps` : '';
-
-  for (const el of document.querySelectorAll('#ctl select, #ctl input, #ctl button')) el.disabled = !state.connected;
-  if (!state.connected) return;
-
-  // Lista de cámaras del iPhone
-  const cam = R('cam');
-  const list = (state.cameras || []);
-  const key = list.map((c) => c.id + c.label).join();
-  if (cam.dataset.key !== key) {
-    cam.innerHTML = '';
-    for (const c of list) { const o = document.createElement('option'); o.value = c.id; o.textContent = c.label; cam.appendChild(o); }
-    if (!list.length) cam.innerHTML = '<option>Activa la cámara en el iPhone</option>';
-    cam.dataset.key = key;
-  }
-  for (const id of SELECTS) {
-    const el = R(id);
-    if (document.activeElement !== el && state[id] !== undefined && el.dataset.pending === undefined) el.value = state[id];
-    if (el.dataset.pending !== undefined && el.dataset.pending === String(state[id])) delete el.dataset.pending;
-  }
-  R('cam').disabled = R('torch').disabled = !ready;
-
-  const zb = document.getElementById('zoomBox'), z = R('zoom');
-  zb.style.display = state.zoom ? '' : 'none';
-  if (state.zoom) {
-    z.min = state.zoom.min; z.max = state.zoom.max; z.step = state.zoom.step;
-    if (document.activeElement !== z) z.value = state.zoom.value;
-    document.getElementById('zoomTxt').textContent = Number(z.value).toFixed(1) + 'x';
-  }
-  R('torch').classList.toggle('on', !!state.torch);
-  R('torch').style.display = state.active && !state.torchAvailable ? 'none' : '';
-  R('hidden').textContent = state.hidden ? 'Encender pantalla del iPhone' : 'Apagar vista en el iPhone';
-  document.querySelector('#levelR i').style.width = (state.mic !== 'off' ? state.micLevel || 0 : 0) + '%';
-  if (state.error && Date.now() - (state.errorAt || 0) < 6000) document.getElementById('errR').textContent = state.error;
-}
-setInterval(() => { document.getElementById('errR').textContent = state.error && Date.now() - (state.errorAt || 0) < 6000 ? state.error : ''; }, 1000);
-
-for (const id of SELECTS) {
-  R(id).addEventListener('change', (e) => {
-    e.target.dataset.pending = e.target.value; // evita que un estado antiguo "rebote" el valor elegido
-    setTimeout(() => delete e.target.dataset.pending, 4000);
-    sendControl({ [id]: e.target.value });
-    e.target.blur();
-  });
-}
-let zoomTimer;
-R('zoom').addEventListener('input', (e) => {
-  document.getElementById('zoomTxt').textContent = Number(e.target.value).toFixed(1) + 'x';
-  clearTimeout(zoomTimer);
-  zoomTimer = setTimeout(() => sendControl({ zoom: Number(e.target.value) }), 60);
-});
-R('zoom').addEventListener('change', (e) => { sendControl({ zoom: Number(e.target.value) }); e.target.blur(); });
-R('torch').onclick = () => sendControl({ torch: !state.torch });
-R('hidden').onclick = () => sendControl({ hidden: !state.hidden });
-
-function connectControl() {
-  cws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  let gotState = false;
-  cws.onopen = () => {
-    cws.send(JSON.stringify({ type: 'hello', role: 'control' }));
-    // Un servidor de una versión anterior no responde al panel de control.
-    setTimeout(() => {
-      if (!gotState && cws.readyState === 1) {
-        document.getElementById('statusText').textContent =
-          'CamLibre se abrió con una versión anterior: cierra su ventana y vuelve a abrir «Iniciar CamLibre.bat»';
-      }
-    }, 3000);
-  };
-  cws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.type === 'state') { gotState = true; state = m; render(); } };
-  cws.onclose = () => { state = { connected: false }; render(); setTimeout(connectControl, 1500); };
-}
-connectControl();
-</script>
+<script src="/index.js"></script>
 </body>
 </html>

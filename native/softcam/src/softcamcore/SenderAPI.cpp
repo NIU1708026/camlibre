@@ -121,5 +121,17 @@ bool            IsConnected(CameraHandle camera)
     return false;
 }
 
+bool            CheckCameraDimensions(CameraHandle camera, int width, int height)
+{
+    Camera* target = static_cast<Camera*>(camera);
+    if (target && s_camera.load() == target)
+    {
+        return width > 0 && height > 0 &&
+               target->m_frame_buffer.width() == width &&
+               target->m_frame_buffer.height() == height;
+    }
+    return false;
+}
+
 } //namespace sender
 } //namespace softcam

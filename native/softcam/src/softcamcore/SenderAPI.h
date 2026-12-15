@@ -11,6 +11,7 @@ void            DeleteCamera(CameraHandle camera);
 void            SendFrame(CameraHandle camera, const void* image_bits);
 bool            WaitForConnection(CameraHandle camera, float timeout = 0.0f);
 bool            IsConnected(CameraHandle camera);
+bool            CheckCameraDimensions(CameraHandle camera, int width, int height);
 
 } //namespace sender
 } //namespace softcam
