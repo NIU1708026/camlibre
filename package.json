@@ -1,6 +1,6 @@
 {
   "name": "camlibre",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Usa tu iPhone como webcam y micrófono en Windows, sin límites: hasta 4K 60 fps, desde Safari, por tu red local.",
   "main": "app/main.js",
   "scripts": {
@@ -110,6 +110,15 @@
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
       "artifactName": "CamLibre-Setup-${version}.exe"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
     }
   },
   "author": "CamLibre contributors"

@@ -7,6 +7,5 @@ if not exist node_modules (
   call npm install --omit=dev
 )
 node obs.js
-start "" http://127.0.0.1:8080/
-node server.js
+node server.js --abrir-panel
 pause

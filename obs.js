@@ -11,7 +11,21 @@ const { spawn, execSync } = require('child_process');
 
 const NAME = 'CamLibre';
 const W = 1920, H = 1080, FPS = 60;
-const VIEWER_URL = 'http://127.0.0.1:8080/viewer';
+// El receptor necesita la clave local de CamLibre (la misma que usa server.js en el modo OBS).
+function localKey() {
+  const crypto = require('crypto');
+  const dir = path.join(__dirname, 'cert');
+  const file = path.join(dir, 'local.txt');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(file)) {
+    const k = fs.readFileSync(file, 'utf8').trim();
+    if (/^[A-Za-z0-9_-]{20,}$/.test(k)) return k;
+  }
+  const k = crypto.randomBytes(24).toString('base64url');
+  fs.writeFileSync(file, k, { mode: 0o600 });
+  return k;
+}
+const VIEWER_BASE = 'http://127.0.0.1:8080/viewer';
 
 // Cables de audio virtuales conocidos: [nombre de la salida donde OBS escribe, micrófono que eligen las apps]
 const AUDIO_CABLES = [
@@ -110,7 +124,7 @@ function writeConfig(cable) {
         {
           id: 'browser_source', versioned_id: 'browser_source', name: 'iPhone',
           settings: {
-            url: cable ? VIEWER_URL + '?audio=1' : VIEWER_URL, is_local_file: false,
+            url: (cable ? VIEWER_BASE + '?audio=1' : VIEWER_BASE) + '#s=' + localKey(), is_local_file: false,
             width: W, height: H, fps_custom: true, fps: FPS,
             shutdown: false, restart_when_active: false, reroute_audio: !!cable,
             css: 'body { background-color: rgba(0,0,0,0); margin: 0; overflow: hidden; }',

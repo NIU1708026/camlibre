@@ -5,6 +5,7 @@ const { app, BrowserWindow, Tray, Menu, nativeImage, session, shell, dialog } = 
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const crypto = require('crypto');
 
 // Registro en archivo (%APPDATA%\\CamLibre\\camlibre.log) para poder diagnosticar la app instalada.
 let logFile = null;
@@ -24,6 +25,9 @@ process.on('uncaughtException', (e) => log('Error: ' + (e && e.stack || e)));
 
 const PORT = Number(process.env.HTTP_PORT || 8080);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+// Secreto local nuevo en cada arranque: solo lo conocen las ventanas de CamLibre.
+const LOCAL_KEY = crypto.randomBytes(24).toString('base64url');
+const isOurs = (url) => { try { return new URL(url).origin === ORIGIN; } catch { return false; } };
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
@@ -63,6 +67,7 @@ function makeIcon(size) {
 // ---------- Servidor ----------
 function startServer() {
   process.env.CAMLIBRE_APP = '1';
+  process.env.CAMLIBRE_LOCAL_KEY = LOCAL_KEY;
   if (app.isPackaged) process.env.CAMLIBRE_DATA = path.join(app.getPath('userData'), 'datos');
   require(path.join(__dirname, '..', 'server.js'));
 }
@@ -71,7 +76,7 @@ function waitForServer(timeoutMs = 15000) {
   const t0 = Date.now();
   return new Promise((resolve, reject) => {
     const tryOnce = () => {
-      const req = http.get(`${ORIGIN}/info.json`, (res) => { res.resume(); resolve(); });
+      const req = http.get(`${ORIGIN}/`, (res) => { res.resume(); resolve(); });
       req.on('error', () => {
         if (Date.now() - t0 > timeoutMs) reject(new Error('El servidor de CamLibre no arrancó'));
         else setTimeout(tryOnce, 300);
@@ -84,8 +89,12 @@ function waitForServer(timeoutMs = 15000) {
 // ---------- Ventanas ----------
 function lockDown(win) {
   // Solo se puede navegar dentro de CamLibre; los enlaces externos se abren en el navegador.
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN)) { e.preventDefault(); shell.openExternal(url); } });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // Los enlaces externos se abren en el navegador, y solo si son https (nunca file:, ms-*, search-ms:…).
+  const openOutside = (url) => { try { if (new URL(url).protocol === 'https:') shell.openExternal(url); } catch {} };
+  win.webContents.on('will-navigate', (e, url) => { if (!isOurs(url)) { e.preventDefault(); openOutside(url); } });
+  win.webContents.on('will-redirect', (e, url) => { if (!isOurs(url)) e.preventDefault(); });
+  win.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
 }
 
 function showPanel() {
@@ -96,7 +105,7 @@ function showPanel() {
     webPreferences: { contextIsolation: true, sandbox: true },
   });
   lockDown(panel);
-  panel.loadURL(`${ORIGIN}/`);
+  panel.loadURL(`${ORIGIN}/?app=1#s=${LOCAL_KEY}`);
   panel.on('close', (e) => { if (!quitting) { e.preventDefault(); panel.hide(); } });
 }
 
@@ -107,15 +116,15 @@ function startReceiver() {
     show: false, width: 640, height: 360,
     webPreferences: {
       preload: path.join(__dirname, 'receiver-preload.js'),
-      contextIsolation: false, // el preload comparte "window" con la página para pasar fotogramas sin copias
+      contextIsolation: true, // la página solo ve window.camlibre (contextBridge), nunca Node
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: false, // el preload necesita cargar la cámara nativa (koffi)
       backgroundThrottling: false, // seguir a pleno ritmo aunque la ventana esté oculta
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
   lockDown(receiver);
-  receiver.loadURL(`${ORIGIN}/viewer?app=1`);
+  receiver.loadURL(`${ORIGIN}/viewer?app=1#s=${LOCAL_KEY}`);
   receiver.webContents.on('render-process-gone', () => { if (!quitting) setTimeout(startReceiver, 1000); });
   receiver.webContents.on('preload-error', (_e, _p, err) => log('Error en el preload: ' + (err && err.stack || err)));
   receiver.webContents.on('console-message', (e) => {
@@ -148,9 +157,9 @@ function updateTray() {
 
 app.whenReady().then(async () => {
   // Permisos: solo nuestras páginas, y solo cámara/micrófono/altavoces.
-  const ours = (url) => typeof url === 'string' && url.startsWith(ORIGIN);
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(ours(wc.getURL()) && ['media', 'speaker-selection'].includes(perm)));
-  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => ours(origin + '/') && ['media', 'speaker-selection'].includes(perm));
+  const ALLOWED = ['media', 'speaker-selection'];
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(isOurs(wc.getURL()) && ALLOWED.includes(perm)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => isOurs(origin) && ALLOWED.includes(perm));
 
   tray = new Tray(makeIcon(16));
   tray.on('click', showPanel);
