@@ -36,6 +36,18 @@ function unsyncAudio(sdp) {
     .replace(/^(a=ssrc:\d+ msid:)(\S+)/gm, '$1$2-audio')).join('');
 }
 
+// Pide al iPhone Opus a calidad completa: sin esto WebRTC codifica a ~32 kbps y recorta la voz
+// a 8 kHz (sonido de llamada). Los parámetros de la respuesta mandan sobre lo que envía el iPhone.
+function opusHiFi(sdp) {
+  const pt = (/^a=rtpmap:(\d+) opus\/48000/im.exec(sdp) || [])[1];
+  if (!pt) return sdp;
+  const extra = 'maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=128000;usedtx=0';
+  return sdp.replace(new RegExp('^a=fmtp:' + pt + ' (.*)$', 'm'), (_l, params) => {
+    const kept = params.split(';').filter((x) => !/^(maxplaybackrate|sprop-maxcapturerate|maxaveragebitrate|usedtx)=/.test(x.trim()));
+    return 'a=fmtp:' + pt + ' ' + kept.concat(extra).join(';');
+  });
+}
+
 async function onOffer(sdp) {
   resetPc();
   pc = new RTCPeerConnection({ iceServers: [] });
@@ -60,6 +72,7 @@ async function onOffer(sdp) {
   if (APP) sdp = unsyncAudio(sdp);
   await pc.setRemoteDescription({ type: 'offer', sdp });
   const answer = await pc.createAnswer();
+  answer.sdp = opusHiFi(answer.sdp);
   await pc.setLocalDescription(answer);
   send({ type: 'answer', sdp: pc.localDescription.sdp });
 }
@@ -78,6 +91,7 @@ function connect() {
     else if (m.type === 'phone-joined') setMsg('Activa la cámara en el iPhone…');
     else if (m.type === 'phone-left') { resetPc(); setMsg('El iPhone se ha desconectado'); }
     else if (m.type === 'offer') await onOffer(m.sdp);
+    else if (m.type === 'mic-mode') setMicMode(m.mode);
     else if (m.type === 'candidate' && pc && m.candidate) { try { await pc.addIceCandidate(m.candidate); } catch {} }
   };
 }
@@ -85,7 +99,23 @@ connect();
 
 // ---------- Modo app: alimenta la cámara virtual «CamLibre» y el micrófono (VB-Cable) ----------
 let audioStatus = 'micrófono: apagado';
-let audioCtx = null, audioSrc = null;
+let audioCtx = null, audioSrc = null, audioChain = null, micMode = 'voice';
+// «Natural» llega del iPhone sin control automático de ganancia (unos 25-30 dB más bajo que «Voz»):
+// se sube aquí, con un limitador para que los golpes fuertes no saturen.
+const MODE_GAIN_DB = { voice: 0, raw: 24 };
+function setMicMode(mode) {
+  micMode = mode in MODE_GAIN_DB ? mode : micMode;
+  if (audioChain) audioChain.gain.gain.setTargetAtTime(Math.pow(10, MODE_GAIN_DB[micMode] / 20), audioCtx.currentTime, 0.05);
+}
+function buildAudioChain(ctx) {
+  const hp = ctx.createBiquadFilter(); // quita retumbe y golpes graves (< 80 Hz)
+  hp.type = 'highpass'; hp.frequency.value = 80; hp.Q.value = 0.7;
+  const gain = ctx.createGain();
+  const lim = ctx.createDynamicsCompressor(); // limitador: casi transparente salvo en picos
+  lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.1;
+  hp.connect(gain); gain.connect(lim); lim.connect(ctx.destination);
+  return { input: hp, gain };
+}
 async function routeAudioToCable(s) {
   try {
     const devs = await navigator.mediaDevices.enumerateDevices();
@@ -103,8 +133,9 @@ async function routeAudioToCable(s) {
     }
     await audioCtx.resume();
     if (audioSrc) audioSrc.disconnect();
+    if (!audioChain) { audioChain = buildAudioChain(audioCtx); setMicMode(micMode); }
     audioSrc = audioCtx.createMediaStreamSource(s);
-    audioSrc.connect(audioCtx.destination);
+    audioSrc.connect(audioChain.input);
     audioStatus = 'micrófono → CABLE Output';
     console.log('[CamLibre-debug] Web Audio en ' + cable.label + ' estado=' + audioCtx.state + ' pistas=' + s.getAudioTracks().map((t) => t.readyState + '/' + (t.muted ? 'mute' : 'ok')).join(','));
   } catch (e) { audioStatus = 'micrófono: ' + e.message; console.log('[CamLibre-debug] error audio: ' + e.message); }
@@ -219,6 +250,22 @@ if (APP) {
   // Imagen de espera mientras no hay iPhone (para que las apps no se queden congeladas).
   setInterval(() => { if (!isLive()) pushFrame(null); }, 250);
 
+  // Lo que entrega WebRTC (red + iPhone), para distinguirlo del procesado de este receptor.
+  let netInfo = '';
+  setInterval(async () => {
+    if (!pc) { netInfo = ''; return; }
+    try {
+      const r = await pc.getStats();
+      r.forEach((x) => {
+        if (x.type === 'inbound-rtp' && x.kind === 'video') {
+          netInfo = `red: ${Math.round(x.framesPerSecond || 0)} fps recibidos, ` +
+            `${Math.round((x.jitterBufferDelay / Math.max(1, x.jitterBufferEmittedCount)) * 1000)} ms de búfer, ` +
+            `${x.packetsLost || 0} paquetes perdidos, ${x.framesDropped || 0} fotogramas descartados`;
+        }
+      });
+    } catch {}
+  }, 2000);
+
   // Estado para el icono de la bandeja
   setInterval(() => {
     const now = performance.now();
@@ -230,7 +277,7 @@ if (APP) {
     const used = window.camlibre.inUse() ? ' · en uso' : '';
     console.log('[CamLibre] ' + (isLive()
       ? `En directo ${srcW}×${srcH}${srcRot && srcRot !== 0 ? ' (girado ' + srcRot + '°)' : ''} → 1080p, ${fps} fps (${avgTotal} ms/fotograma, lectura ${avgRead} ms, ${path === 'directo' ? 'copia directa' : 'lienzo/' + mode})${used} · ${audioStatus}`
-      : `Esperando al iPhone${used}`));
+      : `Esperando al iPhone${used}`) + (isLive() && netInfo ? ` · ${netInfo}` : ''));
   }, 2000);
 }
 

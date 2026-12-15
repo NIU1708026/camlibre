@@ -36,6 +36,7 @@ let panel = null;
 let receiver = null;
 let quitting = false;
 let status = 'Arrancando…';
+let lastStatusLog = 0;
 
 // ---------- Icono (dibujado en código: una cámara blanca sobre verde) ----------
 function makeIcon(size) {
@@ -132,8 +133,11 @@ function startReceiver() {
     if (String(e.message || '').startsWith('[CamLibre-debug]')) console.log(e.message);
     const m = /^\[CamLibre\] (.*)$/.exec(String(e.message || ''));
     if (m && m[1] !== status) {
-      // Al registro solo van los cambios de situación (no cada variación de fps).
-      if (m[1].split(' ')[0] !== status.split(' ')[0]) log('[estado] ' + m[1]);
+      // Al registro van los cambios de situación y, en directo, una muestra cada minuto
+      // (la primera tras conectar se toma con la ventana de medida a medias y no es representativa).
+      const now = Date.now();
+      if (m[1].split(' ')[0] !== status.split(' ')[0]) { log('[estado] ' + m[1]); lastStatusLog = now; }
+      else if (m[1].startsWith('En directo') && now - lastStatusLog > 60000) { log('[estado] ' + m[1]); lastStatusLog = now; }
       status = m[1]; updateTray();
     }
   });
@@ -142,10 +146,11 @@ function startReceiver() {
 // ---------- Bandeja ----------
 function updateTray() {
   if (!tray) return;
-  tray.setToolTip(`CamLibre — ${status}`);
+  const shown = status.split(' · red:')[0]; // los datos de red solo van al registro
+  tray.setToolTip(`CamLibre — ${shown}`.slice(0, 127));
   const login = app.getLoginItemSettings().openAtLogin;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: `CamLibre — ${status}`, enabled: false },
+    { label: `CamLibre — ${shown}`, enabled: false },
     { type: 'separator' },
     { label: 'Abrir panel', click: showPanel },
     { label: 'Iniciar con Windows', type: 'checkbox', checked: login,
