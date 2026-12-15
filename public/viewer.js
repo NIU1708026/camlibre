@@ -219,6 +219,22 @@ if (APP) {
   // Imagen de espera mientras no hay iPhone (para que las apps no se queden congeladas).
   setInterval(() => { if (!isLive()) pushFrame(null); }, 250);
 
+  // Lo que entrega WebRTC (red + iPhone), para distinguirlo del procesado de este receptor.
+  let netInfo = '';
+  setInterval(async () => {
+    if (!pc) { netInfo = ''; return; }
+    try {
+      const r = await pc.getStats();
+      r.forEach((x) => {
+        if (x.type === 'inbound-rtp' && x.kind === 'video') {
+          netInfo = `red: ${Math.round(x.framesPerSecond || 0)} fps recibidos, ` +
+            `${Math.round((x.jitterBufferDelay / Math.max(1, x.jitterBufferEmittedCount)) * 1000)} ms de búfer, ` +
+            `${x.packetsLost || 0} paquetes perdidos, ${x.framesDropped || 0} fotogramas descartados`;
+        }
+      });
+    } catch {}
+  }, 2000);
+
   // Estado para el icono de la bandeja
   setInterval(() => {
     const now = performance.now();
@@ -230,7 +246,7 @@ if (APP) {
     const used = window.camlibre.inUse() ? ' · en uso' : '';
     console.log('[CamLibre] ' + (isLive()
       ? `En directo ${srcW}×${srcH}${srcRot && srcRot !== 0 ? ' (girado ' + srcRot + '°)' : ''} → 1080p, ${fps} fps (${avgTotal} ms/fotograma, lectura ${avgRead} ms, ${path === 'directo' ? 'copia directa' : 'lienzo/' + mode})${used} · ${audioStatus}`
-      : `Esperando al iPhone${used}`));
+      : `Esperando al iPhone${used}`) + (isLive() && netInfo ? ` · ${netInfo}` : ''));
   }, 2000);
 }
 
