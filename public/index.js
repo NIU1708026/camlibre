@@ -79,6 +79,7 @@ function render() {
   const st = document.getElementById('status'), txt = document.getElementById('statusText');
   const ready = state.connected && state.active;
   if (!state.connected) { st.className = ''; txt.textContent = 'iPhone no conectado — escanea el QR'; }
+  else if (state.standby) { st.className = 'wait'; txt.textContent = 'iPhone en espera: la cámara se enciende sola al usarla'; }
   else if (!state.active) { st.className = 'wait'; txt.textContent = 'Pulsa «Activar cámara» en el iPhone'; }
   else { st.className = 'on'; txt.textContent = 'iPhone en directo' + (state.receivers ? ` · ${state.receivers} receptor${state.receivers > 1 ? 'es' : ''}` : ''); }
   document.getElementById('actualR').textContent = state.actual

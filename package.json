@@ -1,6 +1,6 @@
 {
   "name": "camlibre",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Usa tu iPhone como webcam y micrófono en Windows, sin límites: hasta 4K 60 fps, desde Safari, por tu red local.",
   "main": "app/main.js",
   "scripts": {
