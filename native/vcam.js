@@ -36,7 +36,14 @@ function load() {
 class VirtualCamera {
   // framerate 0 = cada fotograma se entrega al instante (lo adecuado para vídeo en directo)
   constructor(width, height, framerate = 0) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) ||
+        width < 4 || width > 16384 || height < 4 || height > 16384) {
+      throw new RangeError('Dimensiones de cámara fuera de rango (4..16384)');
+    }
     if (width % 4 || height % 4) throw new Error('El ancho y el alto deben ser múltiplos de 4');
+    if (typeof framerate !== 'number' || !Number.isFinite(framerate) || framerate < 0) {
+      throw new RangeError('La tasa de fotogramas debe ser un número finito >= 0');
+    }
     this.width = width;
     this.height = height;
     this.handle = load().create(width, height, framerate);
@@ -44,7 +51,24 @@ class VirtualCamera {
   }
   // `bgra`: Buffer/Uint8Array con la imagen BGRA o BGRX de arriba abajo.
   send(bgra, stride = 0) {
-    if (this.handle) load().sendBGRA(this.handle, bgra, this.width, this.height, stride);
+    if (!this.handle) return;
+    if (!bgra || !ArrayBuffer.isView(bgra) || Object.prototype.toString.call(bgra) === '[object DataView]') {
+      throw new TypeError('El fotograma debe ser un Buffer o TypedArray válido');
+    }
+    if (stride === undefined || stride === null) stride = 0;
+    if (!Number.isInteger(stride) || stride < 0) {
+      throw new RangeError('El stride debe ser un entero >= 0');
+    }
+    const minStride = this.width * 4;
+    const effectiveStride = stride === 0 ? minStride : stride;
+    if (effectiveStride < minStride || effectiveStride > 16384 * 8) {
+      throw new RangeError(`Stride inválido (${effectiveStride}) para un ancho de ${this.width} px`);
+    }
+    const requiredBytes = effectiveStride * this.height;
+    if (bgra.byteLength < requiredBytes) {
+      throw new RangeError(`Buffer demasiado pequeño (${bgra.byteLength} bytes < ${requiredBytes} requeridos)`);
+    }
+    load().sendBGRA(this.handle, bgra, this.width, this.height, effectiveStride);
   }
   get inUse() {
     return !!this.handle && load().isConnected(this.handle);
