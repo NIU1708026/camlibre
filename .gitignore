@@ -25,3 +25,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 *.log
+
+# Instalador generado (npm run instalador)
+/dist/

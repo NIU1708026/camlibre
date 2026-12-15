@@ -52,6 +52,12 @@ function resetPc() {
   document.body.classList.remove('live');
 }
 
+function unsyncAudio(sdp) {
+  return sdp.split(/(?=^m=)/m).map((sec) => !sec.startsWith('m=audio') ? sec : sec
+    .replace(/^a=msid:(\S+)/gm, 'a=msid:$1-audio')
+    .replace(/^(a=ssrc:\d+ msid:)(\S+)/gm, '$1$2-audio')).join('');
+}
+
 async function onOffer(sdp) {
   resetPc();
   pc = new RTCPeerConnection({ iceServers: [] });
@@ -71,6 +77,9 @@ async function onOffer(sdp) {
     if (st === 'connected') document.body.classList.add('live');
     if (st === 'failed' || st === 'disconnected') { document.body.classList.remove('live'); setMsg('Conexión perdida, reintentando…'); }
   };
+  // En la app, audio y vídeo van por caminos distintos (cámara y VB-Cable): se quita la
+  // sincronización labial para que el vídeo no se retrase esperando al audio.
+  if (APP) sdp = unsyncAudio(sdp);
   await pc.setRemoteDescription({ type: 'offer', sdp });
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
@@ -94,26 +103,44 @@ connect();
 
 // ---------- Modo app: alimenta la cámara virtual «CamLibre» y el micrófono (VB-Cable) ----------
 let audioStatus = 'micrófono: apagado';
+let audioCtx = null, audioSrc = null;
 async function routeAudioToCable(s) {
   try {
     const devs = await navigator.mediaDevices.enumerateDevices();
-    const cable = devs.find((d) => d.kind === 'audiooutput' && /CABLE Input/i.test(d.label));
+    // El dispositivo real, no los alias «Default»/«Communications» de Windows.
+    const cable = devs.find((d) => d.kind === 'audiooutput' && /CABLE Input/i.test(d.label) &&
+      d.deviceId !== 'default' && d.deviceId !== 'communications');
     if (!cable) { audioStatus = 'micrófono: falta VB-Cable'; return; }
-    await a.setSinkId(cable.deviceId);
-    a.srcObject = s;
-    await a.play();
+    // Chromium solo "consume" el audio WebRTC remoto si está enganchado a un elemento multimedia:
+    // lo enganchamos silenciado y lo reproducimos de verdad con Web Audio hacia VB-Cable.
+    a.srcObject = s; a.muted = true; a.play().catch(() => {});
+    if (!audioCtx) {
+      audioCtx = new AudioContext({ sinkId: cable.deviceId, latencyHint: 'interactive', sampleRate: 48000 });
+    } else if (audioCtx.sinkId !== cable.deviceId) {
+      await audioCtx.setSinkId(cable.deviceId);
+    }
+    await audioCtx.resume();
+    if (audioSrc) audioSrc.disconnect();
+    audioSrc = audioCtx.createMediaStreamSource(s);
+    audioSrc.connect(audioCtx.destination);
     audioStatus = 'micrófono → CABLE Output';
-  } catch (e) { audioStatus = 'micrófono: ' + e.message; }
+    console.log('[CamLibre-debug] Web Audio en ' + cable.label + ' estado=' + audioCtx.state + ' pistas=' + s.getAudioTracks().map((t) => t.readyState + '/' + (t.muted ? 'mute' : 'ok')).join(','));
+  } catch (e) { audioStatus = 'micrófono: ' + e.message; console.log('[CamLibre-debug] error audio: ' + e.message); }
 }
 
 if (APP) {
   const OUT_W = 1920, OUT_H = 1080; // la cámara virtual siempre es 1080p; el vídeo se adapta sin deformarse
   const canvas = new OffscreenCanvas(OUT_W, OUT_H);
   const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  let direct = true; // copiar el fotograma decodificado sin pasar por el lienzo cuando ya es 1080p
+  let path = '';
   const buf = new Uint8Array(OUT_W * OUT_H * 4);
   let mode = 'copyTo'; // 'copyTo' (rápido) o 'imageData' (alternativa)
   let busy = false, sent = 0, lastLog = performance.now(), msRead = 0, msTotal = 0;
   let src = null;        // fotograma de vídeo actual (VideoFrame) o null
+  let srcRot = 0;
   let srcW = 0, srcH = 0, pumping = 0, lastFrameAt = 0;
   window.camlibre.start(OUT_W, OUT_H);
 
@@ -154,14 +181,29 @@ if (APP) {
     for (let i = 0; i < d.length; i += 4) { buf[i] = d[i + 2]; buf[i + 1] = d[i + 1]; buf[i + 2] = d[i]; buf[i + 3] = 255; }
   }
 
+  async function copyDirect(frame) {
+    // Camino rápido: el iPhone ya envía 1920×1080 → convertir a BGRX en una sola copia.
+    // Solo sin rotación: copyTo copia los píxeles tal cual, sin aplicar la orientación del iPhone.
+    if (!direct || !frame || (frame.rotation || 0) !== 0 || frame.flip || frame.displayWidth !== OUT_W || frame.displayHeight !== OUT_H ||
+        frame.codedWidth < OUT_W || frame.codedHeight < OUT_H) return false;
+    try {
+      await frame.copyTo(buf, { format: 'BGRX', rect: { x: 0, y: 0, width: OUT_W, height: OUT_H }, layout: [{ offset: 0, stride: OUT_W * 4 }] });
+      return true;
+    } catch (e) {
+      direct = false;
+      console.log('[CamLibre] (copia directa no disponible: ' + e.message + ')');
+      return false;
+    }
+  }
+
   async function pushFrame(frame) {
     if (busy) return false;
     busy = true;
     const t0 = performance.now();
     try {
-      draw(frame);
       const t1 = performance.now();
-      await readPixels();
+      if (await copyDirect(frame)) path = 'directo';
+      else { draw(frame); await readPixels(); path = 'lienzo'; }
       msRead += performance.now() - t1;
       window.camlibre.send(buf);
       sent++;
@@ -176,14 +218,14 @@ if (APP) {
   // Lee los fotogramas DIRECTAMENTE de la pista de vídeo (no depende de que la ventana se pinte).
   window.camlibrePump = async (track) => {
     if (typeof MediaStreamTrackProcessor === 'undefined') { console.log('[CamLibre] Sin MediaStreamTrackProcessor'); return; }
-    const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
     pumping++;
     try {
       for (;;) {
         const { value: frame, done } = await reader.read();
         if (done) break;
         lastFrameAt = performance.now();
-        srcW = frame.displayWidth; srcH = frame.displayHeight;
+        srcW = frame.displayWidth; srcH = frame.displayHeight; srcRot = (frame.rotation || 0) + (frame.flip ? ' espejo' : '');
         if (!busy) await pushFrame(frame); // si vamos atrasados, se descarta (menos latencia)
         frame.close();
       }
@@ -205,7 +247,7 @@ if (APP) {
     sent = 0; msRead = 0; msTotal = 0; lastLog = now;
     const used = window.camlibre.inUse() ? ' · en uso' : '';
     console.log('[CamLibre] ' + (isLive()
-      ? `En directo ${srcW}×${srcH} → 1080p, ${fps} fps (${avgTotal} ms/fotograma, lectura ${avgRead} ms, ${mode})${used} · ${audioStatus}`
+      ? `En directo ${srcW}×${srcH}${srcRot && srcRot !== 0 ? ' (girado ' + srcRot + '°)' : ''} → 1080p, ${fps} fps (${avgTotal} ms/fotograma, lectura ${avgRead} ms, ${path === 'directo' ? 'copia directa' : 'lienzo/' + mode})${used} · ${audioStatus}`
       : `Esperando al iPhone${used}`));
   }, 2000);
 }

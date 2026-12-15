@@ -29,7 +29,9 @@ const QRCode = require('qrcode');
 const HTTP_PORT = Number(process.env.HTTP_PORT || 8080);
 const HTTPS_PORT = Number(process.env.HTTPS_PORT || 8443);
 const PUBLIC = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'cert'); // certificado y código: privados, NO subir a git
+// Certificado y código de emparejamiento: privados, NO subir a git.
+// La app instalada los guarda en la carpeta del usuario (CAMLIBRE_DATA), no junto al programa.
+const DATA_DIR = process.env.CAMLIBRE_DATA || path.join(__dirname, 'cert');
 const TOKEN_FILE = path.join(DATA_DIR, 'codigo.txt');
 const MAX_MSG = 256 * 1024;
 

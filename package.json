@@ -8,7 +8,9 @@
     "start": "electron .",
     "server": "node server.js",
     "nuevo-codigo": "node server.js --nuevo-codigo",
-    "build:camara": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build.ps1"
+    "build:camara": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build.ps1",
+    "icono": "node build/make-icon.js",
+    "instalador": "npm run build:camara && electron-builder --win nsis --x64"
   },
   "keywords": [
     "iphone",
@@ -31,6 +33,84 @@
     "ws": "^8.23.2"
   },
   "devDependencies": {
-    "electron": "^45.7.0"
-  }
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "io.github.camlibre",
+    "productName": "CamLibre",
+    "copyright": "CamLibre contributors · MIT",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "app/**",
+      "public/**",
+      "server.js",
+      "native/vcam.js",
+      "package.json",
+      "!node_modules/koffi/{doc,vendor,lib}/**",
+      "!node_modules/koffi/src/koffi/CMakeLists.txt",
+      "!node_modules/koffi/src/koffi/src/**/*.{hh,inc,S,asm,def}",
+      "!node_modules/**/*.{md,lib}"
+    ],
+    "asarUnpack": [
+      "node_modules/@koromix/**/*.node"
+    ],
+    "extraResources": [
+      {
+        "from": "native/bin/x64",
+        "to": "native/x64",
+        "filter": [
+          "camlibre-cam.dll"
+        ]
+      },
+      {
+        "from": "native/bin/Win32",
+        "to": "native/Win32",
+        "filter": [
+          "camlibre-cam.dll"
+        ]
+      },
+      {
+        "from": "native/softcam/LICENSE",
+        "to": "licencias/softcam-LICENSE.txt"
+      },
+      {
+        "from": "LICENSE",
+        "to": "licencias/CamLibre-LICENSE.txt"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "executableName": "CamLibre"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": [
+        "es_ES"
+      ],
+      "language": "3082",
+      "include": "build/installer.nsh",
+      "shortcutName": "CamLibre",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "CamLibre-Setup-${version}.exe"
+    }
+  },
+  "author": "CamLibre contributors"
 }

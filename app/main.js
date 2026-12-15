@@ -4,6 +4,23 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, session, shell, dialog } = require('electron');
 const path = require('path');
 const http = require('http');
+const fs = require('fs');
+
+// Registro en archivo (%APPDATA%\\CamLibre\\camlibre.log) para poder diagnosticar la app instalada.
+let logFile = null;
+function log(msg) {
+  const line = `${new Date().toISOString()} ${msg}`;
+  console.log(line);
+  try {
+    if (!logFile) {
+      logFile = path.join(app.getPath('userData'), 'camlibre.log');
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) fs.renameSync(logFile, logFile + '.old');
+    }
+    fs.appendFileSync(logFile, line + '\n');
+  } catch {}
+}
+process.on('uncaughtException', (e) => log('Error: ' + (e && e.stack || e)));
 
 const PORT = Number(process.env.HTTP_PORT || 8080);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -46,6 +63,7 @@ function makeIcon(size) {
 // ---------- Servidor ----------
 function startServer() {
   process.env.CAMLIBRE_APP = '1';
+  if (app.isPackaged) process.env.CAMLIBRE_DATA = path.join(app.getPath('userData'), 'datos');
   require(path.join(__dirname, '..', 'server.js'));
 }
 
@@ -99,9 +117,16 @@ function startReceiver() {
   lockDown(receiver);
   receiver.loadURL(`${ORIGIN}/viewer?app=1`);
   receiver.webContents.on('render-process-gone', () => { if (!quitting) setTimeout(startReceiver, 1000); });
+  receiver.webContents.on('preload-error', (_e, _p, err) => log('Error en el preload: ' + (err && err.stack || err)));
   receiver.webContents.on('console-message', (e) => {
+    if (e.level === 'error' || e.level === 'warning') log('[receptor] ' + e.message);
+    if (String(e.message || '').startsWith('[CamLibre-debug]')) console.log(e.message);
     const m = /^\[CamLibre\] (.*)$/.exec(String(e.message || ''));
-    if (m && m[1] !== status) { status = m[1]; console.log('[estado] ' + status); updateTray(); }
+    if (m && m[1] !== status) {
+      // Al registro solo van los cambios de situación (no cada variación de fps).
+      if (m[1].split(' ')[0] !== status.split(' ')[0]) log('[estado] ' + m[1]);
+      status = m[1]; updateTray();
+    }
   });
 }
 
