@@ -346,6 +346,7 @@ function makeOnConnection(isLocal) {
             viewers.set(ws.id, ws);
             console.log(`🖥️  Receptor #${ws.id} conectado`);
             send(ws, { type: 'welcome', id: ws.id, phone: !!phone });
+            if (phoneState.mic) send(ws, { type: 'mic-mode', mode: phoneState.mic });
             if (phone) send(phone, { type: 'viewer-joined', id: ws.id });
           }
         } else {
@@ -357,8 +358,11 @@ function makeOnConnection(isLocal) {
       // Solo se reenvían los mensajes que cada papel necesita.
       if (ws.role === 'phone') {
         if (msg.type === 'state') {
+          const prevMic = phoneState.mic;
           phoneState = sanitizeState(msg);
           broadcast(phoneState);
+          // Los receptores ajustan el volumen según el modo del micrófono.
+          if (phoneState.mic !== prevMic) for (const v of viewers.values()) send(v, { type: 'mic-mode', mode: phoneState.mic });
         } else if ((msg.type === 'offer' || msg.type === 'candidate') && msg.to) {
           send(viewers.get(String(msg.to)), msg.type === 'offer'
             ? { type: 'offer', sdp: str(msg.sdp, 200000) }
