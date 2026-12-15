@@ -79,7 +79,7 @@ async function onOffer(sdp) {
 
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  ws.onopen = () => send({ type: 'hello', role: 'viewer', local: LOCAL_KEY });
+  ws.onopen = () => { send({ type: 'hello', role: 'viewer', local: LOCAL_KEY }); sentDemand = null; reportDemand(); };
   ws.onclose = () => {
     resetPc();
     setMsg(LOCAL_KEY ? 'Servidor CamLibre apagado, reintentando…' : 'Falta la clave: copia la dirección completa del receptor desde el panel de CamLibre');
@@ -95,6 +95,18 @@ function connect() {
     else if (m.type === 'candidate' && pc && m.candidate) { try { await pc.addIceCandidate(m.candidate); } catch {} }
   };
 }
+// En la app, el iPhone solo necesita la cámara encendida si algún programa usa «CamLibre»
+// (Discord, OBS, el panel...). Otros receptores (fuente de navegador de OBS) la quieren siempre.
+let sentDemand = null;
+function reportDemand() {
+  if (!APP || !window.camlibre) return;
+  const want = !!window.camlibre.inUse();
+  if (want === sentDemand) return;
+  sentDemand = want;
+  send({ type: 'demand', want });
+}
+setInterval(reportDemand, 1000);
+
 connect();
 
 // ---------- Modo app: alimenta la cámara virtual «CamLibre» y el micrófono (VB-Cable) ----------

@@ -232,7 +232,7 @@ function sanitizeState(m) {
     zoom: z ? { min: num(z.min), max: num(z.max), step: num(z.step), value: num(z.value) } : null,
     torch: bool(m.torch), torchAvailable: bool(m.torchAvailable), hidden: bool(m.hidden),
     actual: a ? { w: num(a.w), h: num(a.h), fps: num(a.fps) } : null,
-    receivers: num(m.receivers), micLevel: num(m.micLevel),
+    receivers: num(m.receivers), micLevel: num(m.micLevel), standby: bool(m.standby),
     error: str(m.error, 300), errorAt: num(m.errorAt),
   };
 }
@@ -261,11 +261,22 @@ function pendingInfo() {
   return pendingPhone ? { type: 'phone-request', ip: pendingPhone.ip, current: phone ? phone.ip : null } : { type: 'phone-request', ip: null };
 }
 
+// Modo espera: el iPhone apaga la cámara si ningún receptor la necesita. Un receptor la necesita
+// salvo que diga lo contrario (la app solo cuando algún programa usa la cámara «CamLibre»).
+let lastDemand = null;
+function updateDemand(force) {
+  const want = [...viewers.values()].some((v) => v.want !== false);
+  if (!force && want === lastDemand) return;
+  lastDemand = want;
+  send(phone, { type: 'demand', want });
+}
+
 function acceptPhone(ws) {
   if (phone && phone !== ws) { send(phone, { type: 'replaced' }); phone.close(); }
   phone = ws;
   ws.role = 'phone';
   console.log(`📱 iPhone conectado (${ws.ip})`);
+  updateDemand(true);
   for (const id of viewers.keys()) send(phone, { type: 'viewer-joined', id });
   for (const v of viewers.values()) send(v, { type: 'phone-joined' });
 }
@@ -348,6 +359,7 @@ function makeOnConnection(isLocal) {
             send(ws, { type: 'welcome', id: ws.id, phone: !!phone });
             if (phoneState.mic) send(ws, { type: 'mic-mode', mode: phoneState.mic });
             if (phone) send(phone, { type: 'viewer-joined', id: ws.id });
+            updateDemand();
           }
         } else {
           ws.close(); // desde la red solo se puede ser emisor; en local hace falta el secreto
@@ -369,7 +381,8 @@ function makeOnConnection(isLocal) {
             : { type: 'candidate', candidate: msg.candidate });
         }
       } else if (ws.role === 'viewer') {
-        if (msg.type === 'answer') send(phone, { type: 'answer', sdp: str(msg.sdp, 200000), from: ws.id });
+        if (msg.type === 'demand') { ws.want = msg.want !== false; updateDemand(); }
+        else if (msg.type === 'answer') send(phone, { type: 'answer', sdp: str(msg.sdp, 200000), from: ws.id });
         else if (msg.type === 'candidate') send(phone, { type: 'candidate', candidate: msg.candidate, from: ws.id });
       } else if (ws.role === 'control') {
         if (msg.type === 'control' && msg.set && typeof msg.set === 'object') send(phone, { type: 'control', set: msg.set });
@@ -402,6 +415,7 @@ function makeOnConnection(isLocal) {
         viewers.delete(ws.id);
         console.log(`🖥️  Receptor #${ws.id} desconectado`);
         send(phone, { type: 'viewer-left', id: ws.id });
+        updateDemand();
       }
     });
   };

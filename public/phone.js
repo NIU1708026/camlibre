@@ -18,6 +18,8 @@ let ws = null;
 const pcs = new Map(); // viewerId -> RTCPeerConnection
 let wakeLock = null;
 let torchOn = false;
+let standby = false;   // cámara apagada a la espera de que el PC la necesite
+let demand = true;     // el PC (algún receptor) quiere imagen
 
 // ---------- Cámara ----------
 function wanted() {
@@ -244,6 +246,7 @@ function connectWs() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.onopen = () => { send({ type: 'hello', role: 'phone', key: KEY }); updateBadge(); lastSent = ''; pushState(true); };
   ws.onclose = () => {
+    setDemand(false); // sin PC no hace falta la cámara
     for (const id of [...pcs.keys()]) closeViewer(id);
     updateBadge();
     if (!replaced) setTimeout(connectWs, 1500);
@@ -258,6 +261,8 @@ function connectWs() {
     } else if (msg.type === 'candidate') {
       const pc = pcs.get(msg.from);
       if (pc && msg.candidate) try { await pc.addIceCandidate(msg.candidate); } catch {}
+    } else if (msg.type === 'demand') {
+      setDemand(msg.want !== false);
     } else if (msg.type === 'control') {
       applyRemote(msg);
     } else if (msg.type === 'replaced') {
@@ -314,6 +319,7 @@ $('go').onclick = async () => {
   try {
     await openCamera(); // abre también el micrófono si estaba activado
     $('start').remove();
+    idleSince = demand ? null : Date.now(); // el plazo de espera empieza ahora
     keepAwake();
     for (const id of pendingViewers) connectViewer(id);
     pendingViewers.clear();
@@ -356,6 +362,77 @@ $('hide').onclick = () => {
 
 setInterval(() => { if (stream) showActual(); }, 2000);
 
+// ---------- Modo espera ----------
+// Si ningún programa del PC usa la cámara durante un rato, se apaga la cámara del iPhone y la
+// pantalla se queda en negro (la página sigue abierta y conectada). En cuanto el PC la vuelve a
+// necesitar, se enciende sola; si Safari no lo permite sin tocar la pantalla, basta un toque.
+let idleSince = null;
+let waking = false;
+let wakeBlocked = false; // Safari pidió un toque: no reintentar solo hasta el siguiente aviso del PC
+const standbyMs = () => {
+  const min = Number($('espera').value); // 0 = nunca
+  const s = TEST && params.get('espera_s'); // en pruebas, plazo en segundos
+  return !min ? 0 : s ? Number(s) * 1000 : min * 60000;
+};
+
+function setDemand(want) {
+  if (want && !demand) wakeBlocked = false; // aviso nuevo del PC: se puede reintentar
+  demand = want;
+  idleSince = want ? null : (idleSince || Date.now());
+  if (want && standby) wake();
+}
+
+function showSleep(tap) {
+  $('sleep').classList.add('show');
+  $('sleep').classList.toggle('tap', !!tap);
+  $('sleepText').textContent = tap
+    ? 'Toca la pantalla para encender la cámara'
+    : 'En espera · la cámara se encenderá sola cuando el PC la use (o toca la pantalla)';
+}
+
+function sleep() {
+  if (standby || !stream) return;
+  standby = true;
+  stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  $('preview').srcObject = null;
+  for (const pc of pcs.values()) pc._v.sender.replaceTrack(null).catch(() => {});
+  // El micrófono sigue si está activado (Discord puede usarlo sin la cámara).
+  showSleep(false);
+  pushState(true);
+}
+
+async function wake(byTap) {
+  if (waking || (!byTap && wakeBlocked)) return;
+  waking = true;
+  try {
+    await openCamera();
+    standby = false; wakeBlocked = false;
+    idleSince = demand ? null : Date.now(); // al despertar a mano, otro rato antes de volver a dormir
+    $('sleep').classList.remove('show');
+    keepAwake();
+    for (const id of pendingViewers) connectViewer(id);
+    pendingViewers.clear();
+  } catch (e) {
+    wakeBlocked = true;
+    showSleep(true);
+    notify('Toca la pantalla del iPhone para encender la cámara');
+  } finally { waking = false; pushState(true); }
+}
+$('sleep').onclick = () => wake(true);
+
+setInterval(() => {
+  // Sin PC, el micrófono tampoco hace falta (se vuelve a abrir al despertar).
+  if (standby && (!ws || ws.readyState !== 1) && micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
+  const ms = standbyMs();
+  if (!stream || standby || !ms || demand || !idleSince) return;
+  if (Date.now() - idleSince >= ms) sleep();
+}, 2000);
+// Mueve un poco el texto para no marcar la pantalla.
+setInterval(() => {
+  $('sleepText').style.transform = `translate(${Math.round(Math.random() * 80 - 40)}px, ${Math.round(Math.random() * 200 - 100)}px)`;
+}, 60000);
+
 // ---------- Control remoto desde el panel del PC ----------
 let toastTimer;
 function notify(text) {
@@ -371,7 +448,7 @@ function getState() {
   const caps = track && track.getCapabilities ? track.getCapabilities() : {};
   const n = [...pcs.values()].filter((p) => p.connectionState === 'connected').length;
   return {
-    active: !!stream,
+    active: !!stream, standby,
     cameras: [...$('cam').options].map((o) => ({ id: o.value, label: o.textContent })),
     cam: $('cam').value, res: $('res').value, fps: $('fps').value, br: $('br').value,
     orient: $('orient').value, mic: $('mic').value,
@@ -423,10 +500,11 @@ async function applyRemote(msg) {
   pushState(true);
 }
 
-const SAVED = ['res', 'fps', 'br', 'orient', 'mic'];
+const SAVED = ['res', 'fps', 'br', 'orient', 'mic', 'espera'];
 function save() { const o = {}; for (const id of SAVED) o[id] = $(id).value; localStorage.camlibre = JSON.stringify(o); }
 try { const o = JSON.parse(localStorage.camlibre || '{}'); for (const id of SAVED) if (o[id]) $(id).value = o[id]; } catch {}
-for (const id of ['res', 'fps', 'br', 'orient']) $(id).addEventListener('change', save);
+for (const id of ['res', 'fps', 'br', 'orient', 'espera']) $(id).addEventListener('change', save);
+$('espera').onchange = () => { idleSince = demand ? null : Date.now(); };
 if (TEST && params.get('mic')) $('mic').value = params.get('mic');
 if (!KEY) showPairing('Este iPhone no está emparejado. Escanea el QR del panel de CamLibre en tu PC.');
 else {
