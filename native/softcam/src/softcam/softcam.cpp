@@ -181,14 +181,29 @@ extern "C" void     scSendFrame(scCamera camera, const void* image_bits)
 extern "C" void     scSendFrameBGRA(scCamera camera, const void* bgra, int width, int height, int stride)
 {
     if (!camera || !bgra || width <= 0 || height <= 0) return;
-    if (stride <= 0) stride = width * 4;
+    if (!softcam::sender::CheckCameraDimensions(camera, width, height)) return;
+
+    const int min_stride = width * 4;
+    if (stride == 0)
+    {
+        stride = min_stride;
+    }
+    else if (stride < min_stride)
+    {
+        return;
+    }
+    if (static_cast<unsigned long long>(stride) * static_cast<unsigned long long>(height) > 0x7fffffffULL)
+    {
+        return;
+    }
+
     thread_local std::vector<std::uint8_t> bgr;
-    bgr.resize(static_cast<std::size_t>(width) * height * 3);
+    bgr.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3);
     const auto* src = static_cast<const std::uint8_t*>(bgra);
     std::uint8_t* dst = bgr.data();
     for (int y = 0; y < height; ++y)
     {
-        const std::uint8_t* row = src + static_cast<std::size_t>(y) * stride;
+        const std::uint8_t* row = src + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
         for (int x = 0; x < width; ++x)
         {
             dst[0] = row[0];

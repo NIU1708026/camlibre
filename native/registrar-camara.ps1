@@ -6,11 +6,23 @@
 
 param([switch]$Quitar, [string]$Carpeta = (Join-Path $PSScriptRoot 'bin'))
 
+function Format-Win32Arg([string]$Value) {
+  if ([string]::IsNullOrEmpty($Value)) { return '""' }
+  $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+  $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+  return '"' + $escaped + '"'
+}
+
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Carpeta', "`"$Carpeta`"")
+  $argList = @(
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', (Format-Win32Arg $PSCommandPath),
+    '-Carpeta', (Format-Win32Arg $Carpeta)
+  )
   if ($Quitar) { $argList += '-Quitar' }
-  Start-Process powershell -Verb RunAs -ArgumentList $argList
+  Start-Process -FilePath "$PSHome\powershell.exe" -Verb RunAs -ArgumentList ($argList -join ' ')
   exit
 }
 
@@ -22,15 +34,15 @@ $log = Join-Path $env:TEMP 'camlibre-registro.log'
 "$(Get-Date -Format s) Quitar=$Quitar Carpeta=$Carpeta" | Out-File $log -Encoding utf8
 $ok = $true
 foreach ($t in $targets) {
-  if (-not (Test-Path $t.Dll)) {
+  if (-not (Test-Path -LiteralPath $t.Dll)) {
     Write-Host "Falta $($t.Dll) (compila con native\build.ps1)" -ForegroundColor Yellow
     "FALTA $($t.Dll)" | Out-File $log -Append -Encoding utf8
     $ok = $false; continue
   }
   $regArgs = @('/s')
   if ($Quitar) { $regArgs += '/u' }
-  $regArgs += "`"$($t.Dll)`""
-  $p = Start-Process -FilePath $t.Regsvr -ArgumentList $regArgs -Wait -PassThru
+  $regArgs += (Format-Win32Arg $t.Dll)
+  $p = Start-Process -FilePath $t.Regsvr -ArgumentList ($regArgs -join ' ') -Wait -PassThru
   "$($t.Regsvr) $($regArgs -join ' ') -> $($p.ExitCode)" | Out-File $log -Append -Encoding utf8
   if ($p.ExitCode -ne 0) { Write-Host "regsvr32 falló ($($p.ExitCode)) con $($t.Dll)" -ForegroundColor Red; $ok = $false }
 }

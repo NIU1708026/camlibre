@@ -29,10 +29,34 @@ class Timer
 class NamedMutex
 {
  public:
+    static constexpr unsigned long DEFAULT_TIMEOUT_MS = 200;
+
     explicit NamedMutex(const char* name);
 
-    void        lock();
+    bool        try_lock(unsigned long timeout_ms = DEFAULT_TIMEOUT_MS);
     void        unlock();
+
+    class ScopedLock
+    {
+     public:
+        explicit ScopedLock(NamedMutex& mutex, unsigned long timeout_ms = DEFAULT_TIMEOUT_MS)
+            : m_mutex(mutex), m_locked(mutex.try_lock(timeout_ms)) {}
+        ~ScopedLock()
+        {
+            if (m_locked)
+            {
+                m_mutex.unlock();
+            }
+        }
+        ScopedLock(const ScopedLock&) = delete;
+        ScopedLock& operator=(const ScopedLock&) = delete;
+
+        explicit operator bool() const { return m_locked; }
+
+     private:
+        NamedMutex& m_mutex;
+        bool        m_locked;
+    };
 
  private:
     std::shared_ptr<void>   m_handle;
@@ -47,21 +71,24 @@ class SharedMemory
  public:
     SharedMemory() {}
     static SharedMemory create(const char* name, unsigned long size);
-    static SharedMemory open(const char* name);
+    static SharedMemory open(const char* name, bool writable = false);
 
-    explicit operator bool() const { return get() != nullptr; }
+    explicit operator bool() const { return m_address.get() != nullptr; }
 
     unsigned long   size() const { return m_size; }
-    void*           get() { return m_address.get(); }
+    bool            writable() const { return m_writable; }
+    void*           get() { return m_writable ? m_address.get() : nullptr; }
     const void*     get() const { return m_address.get(); }
+    const void*     cget() const { return m_address.get(); }
 
  private:
     std::shared_ptr<void>   m_handle;
     std::shared_ptr<void>   m_address;
     unsigned long           m_size = 0;
+    bool                    m_writable = false;
 
     explicit SharedMemory(const char* name, unsigned long size);
-    explicit SharedMemory(const char* name);
+    explicit SharedMemory(const char* name, bool writable);
     void    release();
 
     static void closeHandle(void*);
